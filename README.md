@@ -1,188 +1,182 @@
-# API REST de Gestión de Clientes en Capas con Asistente IA (Gemini)
+# Gestión de Clientes con Gemini y MCP Server (PoC MariaDB)
 
-Este proyecto implementa una arquitectura limpia por capas (**Controlador**, **Servicio** y **Repositorio**) exponiendo una **API REST** construida con **Flask** en Python puro. 
+Esta aplicación implementa una **Prueba de Concepto (PoC)** de gestión de clientes construida bajo una **arquitectura por capas / MVC** (**Controlador → Servicio → Repositorio → Modelo**) en Flask, integrada con **Google Gemini** (bucle ReAct) y el **Model Context Protocol (MCP)** mediante **Streamable HTTP** (`JSON-RPC 2.0`).
 
-Incluye un módulo de **Inteligencia Artificial con Google Gemini** conectado mediante llamadas REST directas, capaz de responder consultas en lenguaje natural consumiendo **herramientas (Tools / Function Calling)** de nuestro proyecto para leer información en tiempo real desde el archivo `resources/clientes.csv`.
-
----
-
-## 🏛️ Arquitectura del Proyecto
-
-```
-[ Petición HTTP (Cliente Web / Frontend / Postman / cURL) ]
-                          │
-         ┌────────────────┴────────────────┐
-         ▼                                 ▼
-[ ClienteController ]             [ GeminiController ]
-  • Endpoints /api/clientes         • Endpoint /api/gemini/consulta
-         │                                 │
-         ▼                                 ▼
- [ ClienteService ]                 [ GeminiService ]
-  • Validaciones de negocio         • Orquestador de Tools (Function Calling)
-  • Búsqueda y filtrado             • Invoca ClienteService según las tools
-         │                                 │
-         ▼                                 ▼
-[ ClienteRepository ]              [ GeminiRepository ]
-  • Lectura/escritura CSV           • Peticiones REST directas a Gemini API
-  • resources/clientes.csv          • Logs con ID de conversación (req/res)
-```
+Siguiendo el principio de **"una sola puerta"** y aislamiento de secretos:
+- El **MCP Server (`mcp_server/server.py`, puerto `7001`)** es el **único proceso** conectado a la base de datos **MariaDB** (`DATABASE_URL` reside exclusivamente en `mcp_server/.env`).
+- El **Backend Host (`main.py`, puerto `7000`)** posee `GEMINI_API_KEY`, expone la API REST pública protegida por `Demo-Api-Auth` y actúa como **MCP Client** consumiendo las tres primitivas MCP: **Tools**, **Resources** y **Prompts**.
 
 ---
 
-## 📁 Estructura del Proyecto
+## Arquitectura del Sistema
+
+| Componente | Puerto / Ubicación | Responsabilidad principal | Acceso a credenciales |
+| :--- | :--- | :--- | :--- |
+| **Base de Datos (MariaDB)** | Local (`127.0.0.1:3306`) | Almacena la tabla `clientes` (`id`, `nombre`, `correo`, `estado`, `saldo`, `dias_mora`). | Administrada nativamente por MariaDB. |
+| **MCP Server** (`ServicioClientes`) | `http://127.0.0.1:7001/mcp` | Único proceso conectado a MariaDB. Expone Tools, Resources y Prompts por Streamable HTTP. | Posee exclusivamente `DATABASE_URL` (`mcp_server/.env`). |
+| **Backend Flask MVC** | `http://localhost:7000` | API REST pública, bucle ReAct con Gemini y Cliente MCP (`McpRepository`). | Posee `GEMINI_API_KEY` y `DEMO_API_AUTH` (`.env`). Sin acceso a BD. |
+| **API de Gemini** | Nube de Google | Analiza el contexto, aplica las políticas inyectadas y emite `functionCall`. | Autenticada mediante API Key. |
+
+```text
+[ Cliente HTTP / cURL / Frontend ]
+                │  (Header: Demo-Api-Auth)
+                ▼
+[ Backend Flask MVC :7000 ]
+  └── GeminiController -> GeminiService -> GeminiRepository (REST Gemini)
+                                        -> McpRepository (MCP Client)
+                                                │ Streamable HTTP (JSON-RPC 2.0)
+                                                ▼
+                                    [ MCP Server :7001/mcp ]
+                                      ├── Tools: obtener_cliente, listar_clientes_morosos,
+                                      │          actualizar_estado_cliente, buscar_clientes
+                                      ├── Resources: clientes://politicas/descuentos,
+                                      │              clientes://{cliente_id}/perfil
+                                      ├── Prompts: redactar_recordatorio_pago,
+                                      │            evaluar_descuento
+                                      └── ClienteDbRepository (PyMySQL parametrizado)
+                                                │
+                                                ▼
+                                          [ MariaDB ]
+```
+
+---
+
+## Estructura del Proyecto
 
 ```text
 demo/
-│
-├── resources/
-│   └── clientes.csv                   <- Almacenamiento CSV con datos de clientes
-│
-├── app/
+├── database/
+│   ├── schema.sql                <- DDL MariaDB (tabla `clientes`, CHECKs e índices)
+│   ├── seed_data.sql             <- 12 registros semilla idempotentes (ON DUPLICATE KEY UPDATE)
+│   ├── seed_clientes.json        <- Datos semilla en formato JSON (pruebas aisladas)
+│   ├── init_db.py                <- Script para crear la tabla y poblar MariaDB
+│   └── README.md                 <- Guía de carga de base de datos
+├── mcp_server/
 │   ├── __init__.py
+│   ├── .env.example              <- Plantilla exclusiva del MCP Server (DATABASE_URL)
+│   ├── db.py                     <- Repositorio MariaDB (PyMySQL parametrizado) y modo JSON test
+│   └── server.py                 <- Servidor MCP Streamable HTTP (:7001/mcp)
+├── app/
 │   ├── models/
-│   │   ├── __init__.py
-│   │   ├── cliente.py                 <- Modelo de dominio Cliente
-│   │   └── response_dto.py            <- DTO estándar de respuesta de la API
+│   │   └── response_dto.py       <- DTO estándar de respuesta REST
+│   ├── middlewares/
+│   │   └── auth.py               <- Autenticación por cabecera Demo-Api-Auth
 │   ├── repositories/
-│   │   ├── __init__.py
-│   │   ├── cliente_repository.py      <- Repositorio para persistencia en CSV
-│   │   └── gemini_repository.py       <- Repositorio de llamadas REST a Gemini con logs
+│   │   ├── gemini_repository.py  <- Cliente REST hacia Google Gemini API
+│   │   └── mcp_repository.py     <- Cliente MCP (Tools, Resources y Prompts)
 │   ├── services/
-│   │   ├── __init__.py
-│   │   ├── cliente_service.py         <- Lógica de negocio de clientes y filtros
-│   │   └── gemini_service.py          <- Ciclo de Function Calling y ejecución de tools
+│   │   └── gemini_service.py     <- Orquestador ReAct + inyección determinista de Resources
 │   └── controllers/
-│       ├── __init__.py
-│       ├── cliente_controller.py      <- Controlador REST para CRUD de clientes
-│       └── gemini_controller.py       <- Controlador REST para consultas a la IA
-│
-├── main.py                            <- Punto de entrada de la aplicación web Flask
-├── requirements.txt                   <- Dependencias (flask, requests, python-dotenv)
-├── .env.example                       <- Plantilla de variables de entorno (GEMINI_API_KEY)
-├── test_capas.py                      <- Pruebas del CRUD y arquitectura de clientes
-├── test_gemini.py                     <- Pruebas del módulo de Gemini y Tools
-└── README.md                          <- Documentación del proyecto
+│       └── gemini_controller.py  <- Rutas /api/gemini/*
+├── mcp_servers.json              <- Registro de servidores MCP (Streamable HTTP :7001)
+├── main.py                       <- Backend Flask MVC (:7000)
+├── requirements.txt              <- Dependencias (flask, requests, python-dotenv, mcp, pymysql)
+├── .env.example                  <- Plantilla del backend (SIN DATABASE_URL)
+├── test_gemini.py                <- Pruebas e2e Gemini + MCP Server (Streamable HTTP)
+└── README.md                     <- Documentación del proyecto
 ```
 
 ---
 
-## 🚀 Instalación y Configuración
+## Instalación y Puesta en Marcha
 
 ### 1. Instalar dependencias
+
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Configurar la clave de Gemini
-Crea un archivo `.env` en la raíz copiando la plantilla:
+### 2. Configurar variables de entorno (aislamiento de secretos)
+
+- **MCP Server (`mcp_server/.env`)** — copiar desde `mcp_server/.env.example`:
+  ```env
+  DATABASE_URL=mysql://usuario:password@127.0.0.1:3306/tu_base_de_datos
+  MCP_HOST=127.0.0.1
+  MCP_PORT=7001
+  ```
+
+- **Backend Flask (`.env`)** — copiar desde `.env.example`:
+  ```env
+  GEMINI_API_KEY=tu_api_key_aqui
+  GEMINI_MODEL=gemini-2.5-flash
+  PORT=7000
+  DEMO_API_AUTH=mi_token_secreto_123
+  MCP_SERVERS_CONFIG=mcp_servers.json
+  ```
+
+### 3. Crear la tabla y poblar los datos en MariaDB
+
+Con tu base de datos ya creada en MariaDB, ejecuta:
+
 ```bash
-copy .env.example .env
-```
-Y asigna tu API Key obtenida de Google AI Studio y el token de autenticación:
-```env
-GEMINI_API_KEY=tu_api_key_aqui
-GEMINI_MODEL=gemini-3.5-flash-lite
-PORT=5000
-DEMO_API_AUTH=mi_token_secreto_123
+python database/init_db.py
 ```
 
----
+*(También puedes ejecutar manualmente `database/schema.sql` y `database/seed_data.sql` desde tu cliente SQL favorito. Ver `database/README.md`).*
 
-## 🔒 Seguridad y Autenticación
+### 4. Iniciar los dos servicios (Terminales separadas)
 
-Los controladores de la API (`/api/clientes` y `/api/gemini`) están protegidos mediante el header:
-```http
-Demo-Api-Auth: <valor_configurado_en_DEMO_API_AUTH>
+**Terminal 1 — MCP Server (puerto 7001):**
+```bash
+python -m mcp_server.server
 ```
-Si el header está ausente o no coincide con la variable `DEMO_API_AUTH` del archivo `.env`, la petición será rechazada con estado `HTTP 401 Unauthorized` en formato `ResponseDTO`:
-```json
-{
-  "code": 401,
-  "message": "Cabecera de autenticación 'Demo-Api-Auth' no proporcionada.",
-  "data": null,
-  "total": null
-}
-```
-*(Nota: El endpoint raíz `GET /` permanece público para fines de documentación y healthcheck).*
 
-### 3. Iniciar el servidor web REST
+**Terminal 2 — Backend Flask MVC (puerto 7000):**
 ```bash
 python main.py
 ```
-El servidor escuchará en `http://localhost:5000`.
 
 ---
 
-## 📡 Catálogo de Endpoints REST
+## Pruebas de Validación con `curl`
 
-| Método | Endpoint | Descripción | Códigos HTTP |
-| :--- | :--- | :--- | :--- |
-| **GET** | `/` | Documentación general de la API | `200` |
-| **GET** | `/api/clientes` | Consultar todos los clientes | `200`, `500` |
-| **GET** | `/api/clientes/<id>` | Consultar cliente específico por ID | `200`, `400`, `404` |
-| **POST** | `/api/clientes` | Registrar un nuevo cliente | `201`, `400`, `500` |
-| **PUT** | `/api/clientes/<id>` | Modificar un cliente existente | `200`, `400`, `404` |
-| **POST** | `/api/gemini/consulta` | Consultar a la IA sobre clientes mediante Tools | `200`, `400`, `500` |
+Todos los endpoints `/api/*` requieren el header `Demo-Api-Auth: <DEMO_API_AUTH>`. El endpoint raíz `GET /` es público.
 
----
-
-## 🤖 Consulta a la IA con Tools
-
-El endpoint `/api/gemini/consulta` permite hacer preguntas en lenguaje natural sobre los clientes. La IA decide autónomamente qué herramienta local invocar:
-- `listar_clientes`: Obtiene la lista completa de clientes.
-- `buscar_cliente_por_id`: Busca por ID numérico/alfanumérico.
-- `filtrar_clientes`: Busca por coincidencia parcial en nombre, apellido o email.
-
-### Ejemplo de petición:
+### Prueba 1: Tool calling básico (consultar cliente 1)
 ```bash
-curl -X POST http://localhost:5000/api/gemini/consulta \
+curl -X POST http://localhost:7000/api/gemini/consulta \
   -H "Content-Type: application/json" \
-  -d '{
-    "mensaje": "¿Cuántos clientes activos tenemos y cuáles son sus correos?",
-    "conversacion_id": "mi-sesion-01"
-  }'
+  -H "Demo-Api-Auth: mi_token_secreto_123" \
+  -d '{"mensaje": "¿Cuál es el saldo actual y estado del cliente con ID 1?"}'
 ```
 
-### Ejemplo de respuesta (`ResponseDTO`):
-```json
-{
-  "code": 200,
-  "message": "Consulta procesada correctamente por la IA.",
-  "data": {
-    "conversacion_id": "mi-sesion-01",
-    "mensaje": "¿Cuántos clientes activos tenemos y cuáles son sus correos?",
-    "respuesta": "Actualmente hay 3 clientes activos en el sistema:\n1. Juan Perez (juan.perez@example.com)\n2. Maria Gomez (maria.gomez@example.com)\n3. Laura Rodriguez (laura.rodriguez@example.com)",
-    "herramientas_utilizadas": [
-      {
-        "nombre": "listar_clientes",
-        "argumentos": {},
-        "resultado": [...]
-      }
-    ],
-    "total_herramientas": 1
-  },
-  "total": null
-}
+### Prueba 2: Resource normativo + Tool (evaluar descuento a cliente moroso)
+```bash
+curl -X POST http://localhost:7000/api/gemini/consulta \
+  -H "Content-Type: application/json" \
+  -H "Demo-Api-Auth: mi_token_secreto_123" \
+  -d '{"mensaje": "El cliente 2 solicita un 15% de descuento. ¿Se lo podemos otorgar?", "cliente_id": 2}'
+```
+
+### Prueba 3: Uso de plantilla Prompt MCP
+```bash
+curl -X POST http://localhost:7000/api/gemini/consulta \
+  -H "Content-Type: application/json" \
+  -H "Demo-Api-Auth: mi_token_secreto_123" \
+  -d '{"cliente_id": 4, "prompt_mcp": "redactar_recordatorio_pago"}'
+```
+
+### Prueba 4: Manejo controlado de errores (cliente inexistente)
+```bash
+curl -X POST http://localhost:7000/api/gemini/consulta \
+  -H "Content-Type: application/json" \
+  -H "Demo-Api-Auth: mi_token_secreto_123" \
+  -d '{"mensaje": "Dame un resumen del cliente con ID 999"}'
+```
+
+### Descubrimiento dinámico de primitivas MCP
+```bash
+curl -H "Demo-Api-Auth: mi_token_secreto_123" http://localhost:7000/api/gemini/tools
+curl -H "Demo-Api-Auth: mi_token_secreto_123" http://localhost:7000/api/gemini/resources
+curl -H "Demo-Api-Auth: mi_token_secreto_123" http://localhost:7000/api/gemini/prompts
 ```
 
 ---
 
-## 📝 Trazabilidad y Logs Detallados
-
-Cada llamada a la IA registra en consola bloques claramente identificados con el `conversacion_id`:
-- `[IA REQUEST | CONV: <id>]`: Endpoint, headers y payload JSON exacto con las `tools` declaradas.
-- `[IA RESPONSE | CONV: <id>]`: Status code y body recibido de Google Gemini.
-- `[TOOL EXECUTION | CONV: <id>]`: Nombre de la función invocada y argumentos.
-- `[TOOL RESULT | CONV: <id>]`: Resultado devuelto por `ClienteService` antes de reenviarlo al modelo.
-
----
-
-## 🧪 Pruebas Automatizadas
+## Pruebas Automatizadas
 
 ```bash
-# Probar endpoints del CRUD de clientes y ResponseDTO
-python test_capas.py
-
-# Probar ciclo de Function Calling, Tools y logging de Gemini
 python test_gemini.py
 ```
+
+`test_gemini.py` levanta automáticamente el MCP Server en un puerto local de pruebas (`7099`) respaldado por `database/seed_clientes.json` (mediante `MCP_TEST_DB_JSON`) para verificar Tools, Resources, Prompts, inyección de políticas, transporte Streamable HTTP y el bucle ReAct sin requerir cuota de Gemini ni modificar tu MariaDB real.

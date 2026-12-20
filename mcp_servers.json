@@ -1,0 +1,11 @@
+{
+  "servers": [
+    {
+      "nombre": "clientes-mcp",
+      "descripcion": "Servidor MCP aislado de gestión de clientes conectado a MariaDB (Streamable HTTP)",
+      "transporte": "streamable-http",
+      "url": "http://127.0.0.1:7001/mcp",
+      "habilitado": true
+    }
+  ]
+}

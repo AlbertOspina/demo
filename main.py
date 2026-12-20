@@ -2,7 +2,7 @@ import os
 import logging
 from flask import Flask, jsonify
 from dotenv import load_dotenv
-from app.controllers import ClienteController, GeminiController, registrar_rutas_cliente, registrar_rutas_gemini
+from app.controllers import GeminiController, registrar_rutas_gemini
 from app.models import ResponseDTO
 
 # Configuración de logging detallado para la aplicación y llamadas a la IA
@@ -16,15 +16,12 @@ logger = logging.getLogger("app.main")
 
 def create_app() -> Flask:
     """Fábrica de la aplicación web Flask."""
-    # Cargar variables de entorno desde archivo .env si existe
+    # Cargar variables de entorno desde archivo .env si existe (sin DATABASE_URL)
     load_dotenv()
 
     app = Flask(__name__)
 
-    # 1. Registrar el Blueprint del controlador de clientes
-    app.register_blueprint(registrar_rutas_cliente(ClienteController()))
-
-    # 2. Registrar el Blueprint del controlador de Gemini (IA con Tools)
+    # Registrar el Blueprint del controlador de Gemini (IA ReAct + Cliente MCP)
     app.register_blueprint(registrar_rutas_gemini(GeminiController()))
 
     # Ruta raíz informativa con la documentación de los endpoints
@@ -34,15 +31,15 @@ def create_app() -> Flask:
             code=200,
             message="Ok",
             data={
-                "aplicacion": "API REST de Gestión de Clientes con Asistente IA (Gemini)",
-                "arquitectura": "Por capas (Controlador -> Servicio -> Repositorio)",
-                "persistencia": "Archivo CSV en resources/clientes.csv",
+                "aplicacion": "API REST de Gestión de Clientes con Gemini y MCP Server (PoC)",
+                "arquitectura": "Por capas / MVC (Controlador -> Servicio -> Repositorio -> Modelo)",
+                "transporte_mcp": "Streamable HTTP (JSON-RPC 2.0) -> http://127.0.0.1:7001/mcp",
+                "persistencia_mcp": "MariaDB aislada exclusivamente en mcp_server/",
                 "endpoints": {
-                    "GET /api/clientes": "Consultar todos los clientes registrados",
-                    "GET /api/clientes/<id>": "Consultar cliente específico por ID",
-                    "POST /api/clientes": "Crear un nuevo cliente (JSON con nombre, apellido, email, telefono, activo)",
-                    "PUT /api/clientes/<id>": "Modificar datos de un cliente existente (JSON)",
-                    "POST /api/gemini/consulta": "Consultar a la IA sobre clientes mediante lenguaje natural y Tools"
+                    "POST /api/gemini/consulta": "Consultar al agente ReAct (Gemini + MCP: Tools, Resources, Prompts)",
+                    "GET /api/gemini/tools": "Listar herramientas descubiertas dinámicamente vía MCP",
+                    "GET /api/gemini/resources": "Listar resources y plantillas URI descubiertos vía MCP",
+                    "GET /api/gemini/prompts": "Listar prompts reutilizables descubiertos vía MCP",
                 },
                 "estado": "activo"
             },
@@ -77,7 +74,8 @@ def create_app() -> Flask:
 
 if __name__ == "__main__":
     app = create_app()
-    puerto = int(os.environ.get("PORT", 5000))
-    print(f"[*] Iniciando servidor REST en http://localhost:{puerto}")
+    puerto = int(os.environ.get("PORT", 7000))
+    print(f"[*] Iniciando backend REST/MVC en http://localhost:{puerto}")
+    print("[*] Asegúrate de tener el MCP Server corriendo en http://127.0.0.1:7001/mcp")
     print("[*] Presione CTRL+C para detener el servidor.")
     app.run(host="0.0.0.0", port=puerto, debug=False)

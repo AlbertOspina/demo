@@ -1,0 +1,98 @@
+[
+  {
+    "id": 1,
+    "nombre": "Tecnología Global S.A.",
+    "correo": "finanzas@tecglobal.com",
+    "estado": "ACTIVO",
+    "saldo": 0.0,
+    "dias_mora": 0
+  },
+  {
+    "id": 2,
+    "nombre": "Servicios Industriales MX",
+    "correo": "compras@indmx.com",
+    "estado": "MOROSO",
+    "saldo": 4500.0,
+    "dias_mora": 35
+  },
+  {
+    "id": 3,
+    "nombre": "Soluciones Corporativas Alfa",
+    "correo": "direccion@solucionesalfa.com",
+    "estado": "VIP",
+    "saldo": 12000.0,
+    "dias_mora": 0
+  },
+  {
+    "id": 4,
+    "nombre": "Distribuidora Norte",
+    "correo": "contacto@norte.com",
+    "estado": "MOROSO",
+    "saldo": 8500.5,
+    "dias_mora": 45
+  },
+  {
+    "id": 5,
+    "nombre": "Logística Andina Ltda.",
+    "correo": "tesoreria@logisticaandina.com",
+    "estado": "ACTIVO",
+    "saldo": 1250.0,
+    "dias_mora": 0
+  },
+  {
+    "id": 6,
+    "nombre": "Inversiones Pacífico S.A.",
+    "correo": "cuentas@inverspacifico.com",
+    "estado": "VIP",
+    "saldo": 34800.75,
+    "dias_mora": 0
+  },
+  {
+    "id": 7,
+    "nombre": "Comercializadora El Sol",
+    "correo": "pagos@elsolcomercial.com",
+    "estado": "MOROSO",
+    "saldo": 2390.4,
+    "dias_mora": 62
+  },
+  {
+    "id": 8,
+    "nombre": "Ingeniería y Redes del Sur",
+    "correo": "admin@redesdelsur.com",
+    "estado": "ACTIVO",
+    "saldo": 780.0,
+    "dias_mora": 0
+  },
+  {
+    "id": 9,
+    "nombre": "Farmacéutica Central S.A.S.",
+    "correo": "facturacion@farmacentral.com",
+    "estado": "VIP",
+    "saldo": 21400.0,
+    "dias_mora": 0
+  },
+  {
+    "id": 10,
+    "nombre": "Constructora Horizonte",
+    "correo": "cartera@horizonteconst.com",
+    "estado": "MOROSO",
+    "saldo": 15200.0,
+    "dias_mora": 90
+  },
+  {
+    "id": 11,
+    "nombre": "Alimentos del Valle",
+    "correo": "proveedores@alimentosvalle.com",
+    "estado": "MOROSO",
+    "saldo": 3150.25,
+    "dias_mora": 18
+  },
+  {
+    "id": 12,
+    "nombre": "Telecomunicaciones Nova",
+    "correo": "finanzas@novatel.com",
+    "estado": "ACTIVO",
+    "saldo": 0.0,
+    "dias_mora": 0
+  }
+]
