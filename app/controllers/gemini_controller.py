@@ -1,9 +1,19 @@
+"""
+Capa de Controlador REST (MVC): Endpoints del flujo Gemini + MCP.
+
+Recibe las peticiones HTTP autenticadas (cabecera `Demo-Api-Auth`), valida el contrato
+de entrada JSON, genera un `conversacion_id` para correlacionar todos los logs del flujo
+(Controller -> Service -> MCP Client -> MCP Server -> Gemini) y devuelve `ResponseDTO`.
+"""
+import logging
 import uuid
 from typing import Optional
 from flask import Blueprint, request, jsonify, Response
 from app.services.gemini_service import GeminiService, GeminiServiceError
 from app.models import ResponseDTO
 from app.middlewares import requiere_autenticacion
+
+logger = logging.getLogger("app.controller.gemini")
 
 
 class GeminiController:
@@ -16,7 +26,7 @@ class GeminiController:
         self.service = service or GeminiService()
 
     def consultar(self) -> Response:
-        """POST /api/gemini/consulta y POST /api/consultar - Consulta en lenguaje natural."""
+        """POST /api/gemini/consulta - Consulta en lenguaje natural asistida por Gemini y MCP."""
         response_dto = ResponseDTO(
             code=200,
             message="Ok",
@@ -55,7 +65,12 @@ class GeminiController:
                 response_dto.message = "El campo 'cliente_id' debe ser un número entero válido."
                 return jsonify(response_dto.to_dict()), 400
 
+        # Identificador único de trazabilidad que se propaga a todas las capas del flujo
         conversacion_id = str(datos.get("conversacion_id") or f"conv-{uuid.uuid4().hex[:8]}").strip()
+        logger.info(
+            f"[HTTP IN | CONV: {conversacion_id}] POST /api/gemini/consulta recibido "
+            f"(cliente_id={cliente_id}, prompt_mcp={prompt_mcp})"
+        )
 
         try:
             resultado = self.service.procesar_consulta(
@@ -67,13 +82,16 @@ class GeminiController:
             )
             response_dto.data = resultado
             response_dto.message = "Consulta procesada correctamente por la IA."
+            logger.info(f"[HTTP OUT | CONV: {conversacion_id}] Respondiendo 200 OK al cliente HTTP.")
             return jsonify(response_dto.to_dict()), 200
 
         except GeminiServiceError as e:
+            logger.error(f"[HTTP OUT | CONV: {conversacion_id}] Error controlado (500): {e}")
             response_dto.code = 500
             response_dto.message = str(e)
             return jsonify(response_dto.to_dict()), 500
         except Exception as e:
+            logger.exception(f"[HTTP OUT | CONV: {conversacion_id}] Error no controlado (500): {e}")
             response_dto.code = 500
             response_dto.message = f"Error no controlado al procesar consulta: {str(e)}"
             return jsonify(response_dto.to_dict()), 500
@@ -82,18 +100,22 @@ class GeminiController:
         """GET /api/gemini/tools - Lista las herramientas descubiertas dinámicamente vía MCP."""
         response_dto = ResponseDTO(code=200, message="Ok", data=None, total=None)
         conversacion_id = f"tools-{uuid.uuid4().hex[:8]}"
+        logger.info(f"[HTTP IN | CONV: {conversacion_id}] GET /api/gemini/tools")
 
         try:
             tools = self.service.listar_tools_mcp(conversacion_id=conversacion_id)
             response_dto.data = tools
             response_dto.total = len(tools)
             response_dto.message = "Herramientas MCP descubiertas correctamente."
+            logger.info(f"[HTTP OUT | CONV: {conversacion_id}] Devueltas {len(tools)} tool(s) MCP.")
             return jsonify(response_dto.to_dict()), 200
         except GeminiServiceError as e:
+            logger.error(f"[HTTP OUT | CONV: {conversacion_id}] Error al descubrir tools: {e}")
             response_dto.code = 500
             response_dto.message = str(e)
             return jsonify(response_dto.to_dict()), 500
         except Exception as e:
+            logger.exception(f"[HTTP OUT | CONV: {conversacion_id}] Error no controlado: {e}")
             response_dto.code = 500
             response_dto.message = f"Error no controlado al descubrir tools MCP: {str(e)}"
             return jsonify(response_dto.to_dict()), 500
@@ -102,18 +124,22 @@ class GeminiController:
         """GET /api/gemini/resources - Lista los resources y plantillas URI descubiertos vía MCP."""
         response_dto = ResponseDTO(code=200, message="Ok", data=None, total=None)
         conversacion_id = f"resources-{uuid.uuid4().hex[:8]}"
+        logger.info(f"[HTTP IN | CONV: {conversacion_id}] GET /api/gemini/resources")
 
         try:
             resources = self.service.listar_resources_mcp(conversacion_id=conversacion_id)
             response_dto.data = resources
             response_dto.total = len(resources)
             response_dto.message = "Resources MCP descubiertos correctamente."
+            logger.info(f"[HTTP OUT | CONV: {conversacion_id}] Devueltos {len(resources)} resource(s) MCP.")
             return jsonify(response_dto.to_dict()), 200
         except GeminiServiceError as e:
+            logger.error(f"[HTTP OUT | CONV: {conversacion_id}] Error al descubrir resources: {e}")
             response_dto.code = 500
             response_dto.message = str(e)
             return jsonify(response_dto.to_dict()), 500
         except Exception as e:
+            logger.exception(f"[HTTP OUT | CONV: {conversacion_id}] Error no controlado: {e}")
             response_dto.code = 500
             response_dto.message = f"Error no controlado al descubrir resources MCP: {str(e)}"
             return jsonify(response_dto.to_dict()), 500
@@ -122,25 +148,29 @@ class GeminiController:
         """GET /api/gemini/prompts - Lista los prompts reutilizables descubiertos vía MCP."""
         response_dto = ResponseDTO(code=200, message="Ok", data=None, total=None)
         conversacion_id = f"prompts-{uuid.uuid4().hex[:8]}"
+        logger.info(f"[HTTP IN | CONV: {conversacion_id}] GET /api/gemini/prompts")
 
         try:
             prompts = self.service.listar_prompts_mcp(conversacion_id=conversacion_id)
             response_dto.data = prompts
             response_dto.total = len(prompts)
             response_dto.message = "Prompts MCP descubiertos correctamente."
+            logger.info(f"[HTTP OUT | CONV: {conversacion_id}] Devueltos {len(prompts)} prompt(s) MCP.")
             return jsonify(response_dto.to_dict()), 200
         except GeminiServiceError as e:
+            logger.error(f"[HTTP OUT | CONV: {conversacion_id}] Error al descubrir prompts: {e}")
             response_dto.code = 500
             response_dto.message = str(e)
             return jsonify(response_dto.to_dict()), 500
         except Exception as e:
+            logger.exception(f"[HTTP OUT | CONV: {conversacion_id}] Error no controlado: {e}")
             response_dto.code = 500
             response_dto.message = f"Error no controlado al descubrir prompts MCP: {str(e)}"
             return jsonify(response_dto.to_dict()), 500
 
 
 def registrar_rutas_gemini(controller: Optional[GeminiController] = None) -> Blueprint:
-    """Crea y registra las rutas HTTP bajo /api/gemini con los métodos de GeminiController."""
+    """Crea y registra las rutas HTTP bajo `/api/gemini` protegidas por `Demo-Api-Auth`."""
     ctrl = controller or GeminiController()
     bp = Blueprint(f"gemini_{id(ctrl)}", __name__, url_prefix="/api/gemini")
 
@@ -165,4 +195,3 @@ def registrar_rutas_gemini(controller: Optional[GeminiController] = None) -> Blu
         return ctrl.listar_prompts()
 
     return bp
-

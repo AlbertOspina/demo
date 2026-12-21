@@ -1,3 +1,15 @@
+"""
+Capa de Servicio: Orquestador ReAct (Reasoning and Acting) con Gemini y MCP.
+
+Coordina el flujo completo de una consulta sin acoplarse a detalles de red HTTP
+ni a la base de datos MariaDB:
+1. Abre sesión con los servidores MCP mediante `McpRepository` (descubrimiento).
+2. Inyecta determinísticamente Resources normativos en `systemInstruction`.
+3. Resuelve opcionalmente una plantilla Prompt MCP (`prompts/get`).
+4. Ejecuta el bucle ReAct con `GeminiRepository`: envía `tools`, intercepta `functionCall`,
+   delega su ejecución al MCP Server (`tools/call`) y devuelve `functionResponse` a Gemini
+   hasta obtener la respuesta final en lenguaje natural.
+"""
 import asyncio
 import logging
 from typing import Any, Dict, List, Optional
@@ -31,6 +43,7 @@ class GeminiService:
 
     def listar_tools_mcp(self, conversacion_id: str = "discovery") -> List[Dict[str, Any]]:
         """Descubre y retorna el catálogo actual de herramientas expuestas por los servidores MCP."""
+        logger.info(f"[SERVICE | CONV: {conversacion_id}] Iniciando descubrimiento de Tools MCP...")
         try:
             return self.mcp_repository.listar_tools_disponibles(conversacion_id=conversacion_id)
         except McpRepositoryError as e:
@@ -38,6 +51,7 @@ class GeminiService:
 
     def listar_resources_mcp(self, conversacion_id: str = "discovery") -> List[Dict[str, Any]]:
         """Descubre y retorna el catálogo actual de resources y plantillas URI MCP."""
+        logger.info(f"[SERVICE | CONV: {conversacion_id}] Iniciando descubrimiento de Resources MCP...")
         try:
             return self.mcp_repository.listar_resources_disponibles(conversacion_id=conversacion_id)
         except McpRepositoryError as e:
@@ -45,6 +59,7 @@ class GeminiService:
 
     def listar_prompts_mcp(self, conversacion_id: str = "discovery") -> List[Dict[str, Any]]:
         """Descubre y retorna el catálogo actual de prompts reutilizables MCP."""
+        logger.info(f"[SERVICE | CONV: {conversacion_id}] Iniciando descubrimiento de Prompts MCP...")
         try:
             return self.mcp_repository.listar_prompts_disponibles(conversacion_id=conversacion_id)
         except McpRepositoryError as e:
@@ -58,23 +73,34 @@ class GeminiService:
         prompt_mcp: Optional[str] = None,
         prompt_args: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """
-        Orquesta el ciclo ReAct con la API de Gemini apoyado en las tres primitivas MCP:
-        1. Conecta a los servidores MCP habilitados y descubre Tools, Resources y Prompts.
-        2. Lee determinísticamente los Resources normativos (y perfil si hay cliente_id) e inyecta en systemInstruction.
-        3. Si se indica prompt_mcp, resuelve la plantilla Prompt y la integra al mensaje del usuario.
-        4. Ejecuta el bucle de Function Calling delegando cada tool al servidor MCP propietario.
-        """
+        """Ejecuta el ciclo ReAct completo manteniendo abierta la sesión MCP durante toda la consulta."""
         herramientas_utilizadas: List[Dict[str, Any]] = []
         recursos_inyectados: List[str] = []
         max_iteraciones = 5
         iteracion = 0
 
+        logger.info(
+            f"[PASO 1/5 | CONV: {conversacion_id}] Conectando al/los servidor(es) MCP y "
+            f"descubriendo capacidades (cliente_id={cliente_id}, prompt_mcp={prompt_mcp})..."
+        )
+
         try:
+            # La sesión MCP permanece viva mientras se leen Resources, se resuelven Prompts
+            # y se ejecutan todas las iteraciones del bucle ReAct con Gemini.
             async with self.mcp_repository.conectar_servidores(conversacion_id=conversacion_id) as mcp_ctx:
                 tools = mcp_ctx.obtener_tools_gemini()
+                total_decls = len(tools[0]["function_declarations"]) if tools else 0
+                logger.info(
+                    f"[PASO 1/5 | CONV: {conversacion_id}] Descubrimiento listo: "
+                    f"{total_decls} tool(s) adaptada(s) al esquema de Gemini."
+                )
 
-                # Lectura determinista del Resource normativo
+                # PASO 2: Lectura determinista de Resources MCP antes de llamar al LLM.
+                # Esto garantiza que las políticas comerciales viajen siempre en `systemInstruction`
+                # sin depender de que el modelo decida consultarlas por su cuenta.
+                logger.info(
+                    f"[PASO 2/5 | CONV: {conversacion_id}] Leyendo Resources MCP para construir systemInstruction..."
+                )
                 partes_instruccion: List[str] = [
                     "Eres el asesor de operaciones y cobranza de la empresa. "
                     "Responde siempre en español de forma clara, precisa y profesional "
@@ -94,11 +120,18 @@ class GeminiService:
                         partes_instruccion.append(f"Ficha actual del cliente:\n{texto_perfil}")
 
                 instruccion_sistema = "\n\n".join(partes_instruccion)
+                logger.info(
+                    f"[PASO 2/5 | CONV: {conversacion_id}] Contexto normativo construido con "
+                    f"{len(recursos_inyectados)} resource(s): {recursos_inyectados}"
+                )
 
-                # Resolución opcional de plantilla Prompt MCP
+                # PASO 3: Resolución opcional de una plantilla Prompt MCP (`prompts/get`)
                 texto_prompt_mcp: Optional[str] = None
                 mensaje_usuario = mensaje.strip()
                 if prompt_mcp:
+                    logger.info(
+                        f"[PASO 3/5 | CONV: {conversacion_id}] Resolviendo plantilla Prompt MCP '{prompt_mcp}'..."
+                    )
                     args_resueltos = dict(prompt_args or {})
                     if cliente_id is not None and "cliente_id" not in args_resueltos:
                         args_resueltos["cliente_id"] = cliente_id
@@ -113,6 +146,10 @@ class GeminiService:
                         mensaje_usuario = f"{texto_prompt_mcp}\n\nInstrucción adicional: {mensaje_usuario}"
                     else:
                         mensaje_usuario = texto_prompt_mcp
+                else:
+                    logger.info(
+                        f"[PASO 3/5 | CONV: {conversacion_id}] Sin plantilla Prompt MCP; usando mensaje directo del usuario."
+                    )
 
                 contents: List[Dict[str, Any]] = [
                     {
@@ -121,8 +158,13 @@ class GeminiService:
                     }
                 ]
 
+                # PASO 4 y 5: Bucle ReAct entre Gemini y el MCP Server
                 while iteracion < max_iteraciones:
                     iteracion += 1
+                    logger.info(
+                        f"[PASO 4/5 | CONV: {conversacion_id}] Iteración ReAct {iteracion}/{max_iteraciones}: "
+                        f"enviando contexto y tools a Gemini..."
+                    )
 
                     payload: Dict[str, Any] = {
                         "contents": contents,
@@ -149,13 +191,19 @@ class GeminiService:
                     content = candidate.get("content", {})
                     parts = content.get("parts", [])
 
+                    # Conservar la respuesta del modelo en el historial para mantener continuidad del bucle ReAct
                     contents.append(content)
 
                     tool_calls = [p.get("functionCall") for p in parts if "functionCall" in p]
 
                     if not tool_calls:
+                        # Gemini decidió que ya tiene suficiente contexto y devolvió la respuesta final en texto
                         textos = [p.get("text", "") for p in parts if "text" in p]
                         respuesta_final = "\n".join(textos).strip()
+                        logger.info(
+                            f"[PASO 5/5 | CONV: {conversacion_id}] Respuesta final generada por Gemini "
+                            f"en {iteracion} iteración(es) usando {len(herramientas_utilizadas)} tool(s) MCP."
+                        )
                         return {
                             "conversacion_id": conversacion_id,
                             "mensaje": mensaje_usuario,
@@ -167,6 +215,11 @@ class GeminiService:
                             "total_herramientas": len(herramientas_utilizadas),
                         }
 
+                    # Gemini solicitó una o más herramientas -> enrutarlas al MCP Server vía `tools/call`
+                    logger.info(
+                        f"[PASO 4/5 | CONV: {conversacion_id}] Gemini solicitó {len(tool_calls)} "
+                        f"herramienta(s): {[tc.get('name') for tc in tool_calls]}. Delegando al MCP Server..."
+                    )
                     function_response_parts = []
                     for tc in tool_calls:
                         fn_name = tc.get("name", "")
@@ -195,6 +248,7 @@ class GeminiService:
                             }
                         })
 
+                    # Reinyectar el resultado de las tools MCP al historial para la siguiente iteración ReAct
                     contents.append({
                         "role": "user",
                         "parts": function_response_parts,
@@ -213,7 +267,7 @@ class GeminiService:
         prompt_mcp: Optional[str] = None,
         prompt_args: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Punto de entrada síncrono para procesar consultas desde la capa Controller."""
+        """Punto de entrada síncrono invocado por Flask (ejecuta el flujo asíncrono MCP con asyncio.run)."""
         if (not mensaje or not mensaje.strip()) and not prompt_mcp:
             raise GeminiServiceError("El mensaje de consulta no puede estar vacío si no se indica 'prompt_mcp'.")
 

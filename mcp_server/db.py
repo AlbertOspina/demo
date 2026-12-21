@@ -1,10 +1,15 @@
 """
 Capa de acceso a datos (Repositorio) exclusiva del MCP Server.
-Gestiona la conexión a MariaDB mediante PyMySQL con consultas estrictamente
-parametrizadas, o un repositorio JSON aislado cuando MCP_TEST_DB_JSON está definido
-(usado exclusivamente por pruebas automatizadas).
+
+Principio arquitectónico:
+- Este módulo es el ÚNICO punto de toda la aplicación que conoce `DATABASE_URL`
+  y establece conexiones TCP hacia MariaDB mediante PyMySQL.
+- El backend Flask (`app/`) nunca importa este módulo ni conoce credenciales de BD.
+- Todas las consultas SQL usan parámetros (`%s`) para mitigar inyección SQL y
+  acotan el volumen de filas (`LIMIT`) para proteger la ventana de contexto del LLM.
 """
 import json
+import logging
 import os
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +17,8 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import unquote, urlparse
 
 import pymysql
+
+logger = logging.getLogger("mcp_server.db")
 
 ESTADOS_VALIDOS = ("ACTIVO", "MOROSO", "VIP")
 LIMITE_MIN = 1
@@ -28,7 +35,7 @@ def _normalizar_limite(limite: int, default: int = 10) -> int:
 
 
 def _serializar_fila(fila: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Convierte tipos no JSON (como Decimal) a tipos nativos de Python."""
+    """Convierte tipos no JSON (como Decimal de MariaDB) a tipos nativos de Python."""
     if fila is None:
         return None
     resultado: Dict[str, Any] = {}
@@ -41,7 +48,10 @@ def _serializar_fila(fila: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
 
 
 def parsear_database_url(database_url: str) -> Dict[str, Any]:
-    """Convierte una URI mysql:// o mariadb:// en parámetros de conexión PyMySQL."""
+    """
+    Convierte una URI mysql:// o mariadb:// en parámetros de conexión PyMySQL.
+    Decodifica usuario/contraseña con unquote() para soportar caracteres especiales.
+    """
     parsed = urlparse(database_url.strip())
     if parsed.scheme not in ("mysql", "mariadb"):
         raise ValueError(
@@ -65,19 +75,24 @@ def parsear_database_url(database_url: str) -> Dict[str, Any]:
 
 
 class ClienteDbRepository:
-    """Repositorio de clientes sobre MariaDB con consultas parametrizadas."""
+    """Repositorio de clientes sobre MariaDB con consultas estrictamente parametrizadas."""
 
     def __init__(self, database_url: Optional[str] = None) -> None:
         self._database_url_override = database_url
 
     def _get_connection(self) -> pymysql.connections.Connection:
+        """Abre una conexión nueva a MariaDB usando DATABASE_URL (sin registrar contraseñas en logs)."""
         db_url = (self._database_url_override or os.environ.get("DATABASE_URL", "")).strip()
         if not db_url:
             raise ValueError("DATABASE_URL no configurada en las variables de entorno del MCP Server.")
         params = parsear_database_url(db_url)
+        logger.debug(
+            f"[DB CONNECT] Conectando a MariaDB {params['host']}:{params['port']}/{params['database']}"
+        )
         return pymysql.connect(**params)
 
     def obtener_cliente(self, cliente_id: int) -> Optional[Dict[str, Any]]:
+        logger.info(f"[DB QUERY] SELECT cliente por id={cliente_id}")
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
@@ -92,6 +107,7 @@ class ClienteDbRepository:
 
     def listar_clientes_morosos(self, limite: int = 10) -> List[Dict[str, Any]]:
         limite_seguro = _normalizar_limite(limite, default=10)
+        logger.info(f"[DB QUERY] SELECT clientes MOROSO ordenados por dias_mora DESC (LIMIT {limite_seguro})")
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
@@ -112,6 +128,7 @@ class ClienteDbRepository:
         if estado_norm not in ESTADOS_VALIDOS:
             raise ValueError(f"Estado inválido '{nuevo_estado}'. Debe ser ACTIVO, MOROSO o VIP.")
 
+        logger.info(f"[DB QUERY] UPDATE clientes SET estado='{estado_norm}' WHERE id={cliente_id}")
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
@@ -137,6 +154,7 @@ class ClienteDbRepository:
             conn.close()
 
     def obtener_perfil_cliente(self, cliente_id: int) -> Optional[Dict[str, Any]]:
+        logger.info(f"[DB QUERY] SELECT perfil resumido para cliente id={cliente_id}")
         conn = self._get_connection()
         try:
             with conn.cursor() as cur:
@@ -152,6 +170,7 @@ class ClienteDbRepository:
         limite_seguro = _normalizar_limite(limite, default=20)
         termino_limpio = (termino or "").strip()
         patron = f"%{termino_limpio}%"
+        logger.info(f"[DB QUERY] SELECT clientes con filtro termino='{termino_limpio}' (LIMIT {limite_seguro})")
 
         conn = self._get_connection()
         try:
@@ -184,6 +203,7 @@ class JsonTestClienteDbRepository:
     def __init__(self, json_path: Path | str) -> None:
         self._path = Path(json_path)
         self._clientes: List[Dict[str, Any]] = json.loads(self._path.read_text(encoding="utf-8"))
+        logger.info(f"[DB TEST MODE] Cargados {len(self._clientes)} clientes desde '{self._path.name}'")
 
     def obtener_cliente(self, cliente_id: int) -> Optional[Dict[str, Any]]:
         cid = int(cliente_id)
@@ -240,7 +260,7 @@ class JsonTestClienteDbRepository:
 
 
 def crear_repositorio_clientes() -> ClienteDbRepository | JsonTestClienteDbRepository:
-    """Crea el repositorio de datos del MCP Server (MariaDB o JSON de prueba)."""
+    """Crea el repositorio de datos del MCP Server (MariaDB en ejecución normal o JSON en tests)."""
     test_json = os.environ.get("MCP_TEST_DB_JSON", "").strip()
     if test_json:
         return JsonTestClienteDbRepository(test_json)

@@ -45,6 +45,8 @@ Siguiendo el principio de **"una sola puerta"** y aislamiento de secretos:
 
 ```text
 demo/
+├── docs/
+│   └── flujo_mcp.md              <- Diagramas de flujo y secuencia (Client MCP ↔ Server MCP)
 ├── database/
 │   ├── schema.sql                <- DDL MariaDB (tabla `clientes`, CHECKs e índices)
 │   ├── seed_data.sql             <- 12 registros semilla idempotentes (ON DUPLICATE KEY UPDATE)
